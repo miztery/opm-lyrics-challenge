@@ -23,7 +23,8 @@ npm run dev
 - Two-team scoreboard and editable team labels in the source.
 - Add, select, and delete songs. The song library is saved in the browser's local storage.
 - Responsive neon karaoke-inspired layout.
+- Upload `.mid` / `.midi` files per song and play/pause melodies with a built-in synthesizer. MIDI files are saved in the browser local storage; use small files (under 3 MB).
 
 ## Lyrics and music rights
 
-The app intentionally ships with sample placeholder text, not copied OPM lyrics or recordings. Add lyrics and audio only when you have permission or the appropriate license. This project currently displays lyrics as text; it does not stream copyrighted recordings.
+The app intentionally ships with sample placeholder text, not copied OPM lyrics or recordings. Add lyrics and audio only when you have permission or the appropriate license. MIDI playback uses synthesized notes from user-uploaded MIDI files; it does not stream copyrighted recordings. Upload only files you have permission to use.
