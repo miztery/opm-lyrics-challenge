@@ -3,7 +3,22 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "scripts": {"dev": "vite --host 0.0.0.0", "build": "vite build", "preview": "vite preview --host 0.0.0.0"},
-  "dependencies": {"@vitejs/plugin-react": "latest", "vite": "latest", "react": "latest", "react-dom": "latest", "lucide-react": "^0.468.0", "@tonejs/midi": "^2.0.28", "tone": "^15.1.22"},
+  "scripts": {
+    "predev": "node scripts/prepare-assets.mjs",
+    "dev": "vite --host 0.0.0.0",
+    "prebuild": "node scripts/prepare-assets.mjs",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "vite": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "lucide-react": "^0.468.0",
+    "@tonejs/midi": "^2.0.28",
+    "spessasynth_core": "^4.4.15",
+    "spessasynth_lib": "^4.4.12"
+  },
   "devDependencies": {}
 }
