@@ -1,6 +1,6 @@
-# OPM Lyrics Challenge
+# OPM Lyrics Challenge — Karaoke Edition
 
-A Vite + React browser game for hosting an OPM missing-lyrics party round.
+A Vite + React OPM lyrics party game with MIDI karaoke playback.
 
 ## Run locally
 
@@ -11,20 +11,24 @@ npm run dev
 
 ## Deploy to GitHub + Vercel
 
-1. Create a GitHub repository (for example, `opm-lyrics-challenge`).
-2. Upload/push the contents of this folder to the repository root.
-3. In Vercel, choose **Add New → Project**, import the GitHub repository, and keep the detected Vite settings.
-4. Click **Deploy**. No environment variables are required.
+1. Push the contents of this folder to a GitHub repository.
+2. Import the repository in Vercel.
+3. Keep the detected Vite build settings and deploy.
 
 ## Features
 
-- Randomly hide words from a song's entered lyrics (Easy: 1, Medium: 3, Hard: 5).
-- Reveal answers, switch songs, adjust the timer, and award points.
-- Two-team scoreboard and editable team labels in the source.
-- Add, select, and delete songs. The song library is saved in the browser's local storage.
-- Responsive neon karaoke-inspired layout.
-- Upload `.mid` / `.midi` files per song and play/pause melodies with a built-in synthesizer. MIDI files are saved in the browser local storage; use small files (under 3 MB).
+- Upload multiple `.mid` / `.midi` files at once from the Song Library. Each file becomes its own song entry; the filename is used as the initial song title.
+- Upload or replace a MIDI file for the currently selected song.
+- Reads standard MIDI lyric meta-events (`0x05`) and, when those are absent, text meta-events (`0x01`).
+- Uses lyric event timing and MIDI tempo events to display synchronized karaoke lyric cues while the melody plays.
+- Synthesizes MIDI notes in the browser; this is not the original commercial recording.
+- Randomly hide words from the song text, reveal answers, score teams, and manage the song library.
+- Stores the library and MIDI data in browser IndexedDB, which supports larger libraries than localStorage. Data stays in that browser/device and is not shared across devices. Clearing site data or changing browsers can remove the library.
 
-## Lyrics and music rights
+## Important MIDI compatibility note
 
-The app intentionally ships with sample placeholder text, not copied OPM lyrics or recordings. Add lyrics and audio only when you have permission or the appropriate license. MIDI playback uses synthesized notes from user-uploaded MIDI files; it does not stream copyrighted recordings. Upload only files you have permission to use.
+Not every `.mid` file contains lyrics. For synchronized karaoke, use a karaoke MIDI file that includes lyric meta-events. If the file only contains notes, it can still play as a melody, but the karaoke panel will explain that no embedded lyrics were found. You can also add lyrics manually through **Add OPM song**.
+
+## Rights and permissions
+
+The project contains placeholder sample text only. Upload MIDI files and add lyrics only when you have permission or the appropriate license.
