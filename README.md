@@ -51,3 +51,26 @@ Not every `.mid` file contains lyrics. For synchronized karaoke, use a karaoke M
 ## Rights and permissions
 
 Only upload MIDI files and lyrics that you have permission or the appropriate license to use. The default SoundFont is a separate GPL-3.0 licensed asset; retain its license file and attribution when redistributing the built application.
+
+
+## MIDI lyric parser fix (example file tested)
+
+- Correctly calculates each `MTrk` chunk boundary before parsing its events. This fixes multi-track MIDI files where lyric tracks were skipped.
+- Reads standard MIDI Lyric meta-events (`0x05`) and Text meta-events (`0x01`) across all tracks.
+- Preserves trailing spaces between lyric syllables/words and converts carriage-return line markers into line breaks.
+- Skips blank line-break events in the live karaoke highlight so the screen does not flash empty lyric cues.
+- Verified against the supplied 12-track example MIDI: the parser extracts 408 lyric events from its `Melody` track.
+
+
+## Follow-up fix for the supplied "Trust in Me" MIDI
+
+The uploaded example was inspected directly. It is a valid 12-track MIDI with a `Melody` track containing 408 standard lyric meta-events (`0x05`). The first lyric cue is timed at approximately 22.42 seconds, so the karaoke screen correctly remains in its pre-lyrics state until that point in playback.
+
+The application now also:
+- Re-parses lyrics from previously saved MIDI data when the song library loads, repairing older saved entries that have MIDI bytes but no saved lyric array.
+- Updates the song's text lyrics when a MIDI file is attached, not just its timed karaoke cue array.
+- Adds a **Re-read lyrics** control beside the MIDI upload control for the selected song.
+- Shows the detected lyric-event count and first lyric timestamp before playback, making the 22-second lead-in clear.
+- Displays a detected-lyrics preview before the first cue is reached.
+
+The MIDI parser was re-run against the supplied example and returned all 408 lyric events.
