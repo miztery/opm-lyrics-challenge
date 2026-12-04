@@ -1,3 +1,0 @@
-Default SF2: FM_GM_SoundFont_v0_2_1_mini.sf2
-Project: https://github.com/zeittresor/opensoundfont
-License: GNU GPL-3.0-only. The prepare-assets script downloads the SF2 and its LICENSE file before dev/build.
