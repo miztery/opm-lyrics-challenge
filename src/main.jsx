@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Midi } from '@tonejs/midi';
-import * as Tone from 'tone';
+import { Sequencer, WorkletSynthesizer } from 'spessasynth_lib';
 import { Music2, Play, Pause, SkipForward, Eye, Plus, Trash2, Trophy, Users, Clock3, RotateCcw, Sparkles, Upload, AudioLines } from 'lucide-react';
 import './style.css';
 
@@ -64,6 +64,9 @@ function extractMidiLyrics(buffer) {
 function openSongDB() { return new Promise((resolve, reject) => { const request = indexedDB.open('opm-lyrics-challenge', 1); request.onupgradeneeded = () => request.result.createObjectStore('library'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
 async function loadSongLibrary() { const db = await openSongDB(); return new Promise((resolve, reject) => { const request = db.transaction('library', 'readonly').objectStore('library').get('songs'); request.onsuccess = () => resolve(request.result || null); request.onerror = () => reject(request.error); }); }
 async function saveSongLibrary(songs) { const db = await openSongDB(); return new Promise((resolve, reject) => { const tx = db.transaction('library', 'readwrite'); tx.objectStore('library').put(songs, 'songs'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }); }
+async function loadSavedSoundFont() { const db = await openSongDB(); return new Promise((resolve, reject) => { const request = db.transaction('library', 'readonly').objectStore('library').get('soundfont'); request.onsuccess = () => resolve(request.result || null); request.onerror = () => reject(request.error); }); }
+async function saveSoundFont(data) { const db = await openSongDB(); return new Promise((resolve, reject) => { const tx = db.transaction('library', 'readwrite'); tx.objectStore('library').put(data, 'soundfont'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }); }
+function bufferToBase64(buffer) { const bytes = new Uint8Array(buffer); let binary = ''; const chunk = 0x8000; for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk)); return btoa(binary); }
 function App() {
   const [songs, setSongs] = useState(() => { try { return JSON.parse(localStorage.getItem('opm-songs')) || starterSongs; } catch { return starterSongs; } });
   const [songIndex, setSongIndex] = useState(0);
@@ -79,6 +82,14 @@ function App() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState({ title: '', artist: '', lyrics: '', midiData: '', midiName: '', midiLyrics: [] });
   const synthRef = useRef(null);
+  const sfSynthRef = useRef(null);
+  const sequencerRef = useRef(null);
+  const loadedMidiRef = useRef('');
+  const audioContextRef = useRef(null);
+  const soundFontReadyRef = useRef(false);
+  const [soundFontStatus, setSoundFontStatus] = useState('Built-in SoundFont will load when you play a song');
+  const [soundFontName, setSoundFontName] = useState('Open FM/GM SoundFont');
+  const [soundFontBusy, setSoundFontBusy] = useState(false);
   const [midiError, setMidiError] = useState('');
   const [karaokePosition, setKaraokePosition] = useState(-1);
   const [bulkStatus, setBulkStatus] = useState('');
@@ -131,26 +142,93 @@ function App() {
     }));
     if (valid.length !== files.length) setMidiError('Some files were skipped. Only .mid/.midi files under 3 MB each are supported.');
   }
+  async function initialiseSoundFont(customBuffer = null, customName = '') {
+    if (soundFontReadyRef.current && !customBuffer) return;
+    setSoundFontBusy(true);
+    setSoundFontStatus('Loading SoundFont… this may take a few seconds');
+    try {
+      let sfBuffer = customBuffer;
+      let label = customName;
+      if (!sfBuffer) {
+        const saved = await loadSavedSoundFont().catch(() => null);
+        if (saved?.data) { sfBuffer = Uint8Array.from(atob(saved.data), c => c.charCodeAt(0)).buffer; label = saved.name || 'Custom SoundFont'; }
+      }
+      if (!sfBuffer) {
+        const localUrl = `${import.meta.env.BASE_URL}soundfonts/FM_GM_SoundFont_v0_2_1_mini.sf2`;
+        let response = await fetch(localUrl);
+        if (!response.ok) response = await fetch('https://raw.githubusercontent.com/zeittresor/opensoundfont/main/FM_GM_SoundFont_v0_2_1_mini.sf2');
+        if (!response.ok) throw new Error('Could not download the built-in SoundFont. Upload an .sf2 file to continue.');
+        sfBuffer = await response.arrayBuffer();
+        label = 'Open FM/GM SoundFont (built-in)';
+      }
+      if (!audioContextRef.current) {
+        const context = new AudioContext();
+        await context.audioWorklet.addModule(`${import.meta.env.BASE_URL}spessasynth_processor.min.js`);
+        const synth = new WorkletSynthesizer(context);
+        synth.connect(context.destination);
+        await synth.soundBankManager.addSoundBank(sfBuffer, 'main');
+        await synth.isReady;
+        audioContextRef.current = context;
+        sfSynthRef.current = synth;
+        sequencerRef.current = new Sequencer(synth);
+      } else if (customBuffer) {
+        await sfSynthRef.current.soundBankManager.addSoundBank(sfBuffer, 'custom');
+      }
+      soundFontReadyRef.current = true;
+      setSoundFontName(label || 'Custom SoundFont');
+      setSoundFontStatus('SoundFont ready — MIDI instruments enabled');
+    } catch (err) {
+      console.error(err);
+      setSoundFontStatus(err.message || 'SoundFont could not be loaded');
+      throw err;
+    } finally { setSoundFontBusy(false); }
+  }
+  async function uploadSoundFont(file) {
+    if (!file) return;
+    if (!/\.sf2$/i.test(file.name)) { setMidiError('Please select a valid .sf2 SoundFont file.'); return; }
+    if (file.size > 120 * 1024 * 1024) { setMidiError('SoundFont is too large. Please use an SF2 file under 120 MB.'); return; }
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (String.fromCharCode(...bytes.slice(0, 4)) !== 'RIFF' || String.fromCharCode(...bytes.slice(8, 12)) !== 'sfbk') throw new Error('This does not appear to be a valid SoundFont 2 file.');
+      const data = bufferToBase64(buffer);
+      await saveSoundFont({ name: file.name, data });
+      // Recreate the synth so the selected SoundFont becomes the active bank.
+      if (audioContextRef.current) { await audioContextRef.current.close(); audioContextRef.current = null; sfSynthRef.current = null; sequencerRef.current = null; loadedMidiRef.current = ''; soundFontReadyRef.current = false; }
+      await initialiseSoundFont(buffer, file.name);
+      setMidiError('');
+    } catch (err) { console.error(err); setMidiError(err.message || 'Unable to load this SoundFont.'); }
+  }
   async function toggleMidi() {
     if (!song?.midiData) return;
     try {
-      if (playing) { Tone.Transport.pause(); setPlaying(false); return; }
-      await Tone.start();
-      if (!synthRef.current) synthRef.current = new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'triangle' }, envelope: { attack: 0.01, decay: 0.1, sustain: 0.25, release: 0.5 } }).toDestination();
-      if (Tone.Transport.state === 'paused') { Tone.Transport.start(); setPlaying(true); return; }
-      Tone.Transport.stop(); Tone.Transport.cancel(); setKaraokePosition(-1);
+      await initialiseSoundFont();
+      await audioContextRef.current.resume();
+      const seq = sequencerRef.current;
+      if (playing && !seq.paused) { seq.pause(); setPlaying(false); return; }
+      if (loadedMidiRef.current === String(song.id) && !seq.isFinished) {
+        seq.play(); setPlaying(true); return;
+      }
       const bytes = Uint8Array.from(atob(song.midiData), c => c.charCodeAt(0));
-      const midi = new Midi(bytes);
-      const bpm = midi.header.tempos?.[0]?.bpm || 120;
-      Tone.Transport.bpm.value = bpm;
-      midi.tracks.forEach(track => track.notes.forEach(note => {
-        Tone.Transport.schedule(time => synthRef.current.triggerAttackRelease(note.name, Math.max(0.06, note.duration), time, note.velocity), note.time);
-      }));
-      (song.midiLyrics || []).forEach((event, index) => Tone.Transport.schedule(() => setKaraokePosition(index), event.time));
-      Tone.Transport.scheduleOnce(() => { setPlaying(false); setKaraokePosition(-1); }, Math.max(0.2, midi.duration));
-      Tone.Transport.start(); setPlaying(true);
-    } catch (err) { console.error(err); setMidiError('Unable to play this MIDI file. Please try another .mid file.'); setPlaying(false); }
+      seq.loadNewSongList([{ binary: bytes.buffer, fileName: song.midiName || `${song.title}.mid` }]);
+      loadedMidiRef.current = String(song.id);
+      seq.play(); setPlaying(true); setKaraokePosition(-1);
+    } catch (err) { console.error(err); setMidiError(err.message || 'Unable to play this MIDI file.'); setPlaying(false); }
   }
+  useEffect(() => {
+    if (!playing || !sequencerRef.current) return;
+    const timerId = window.setInterval(() => {
+      const seq = sequencerRef.current;
+      if (!seq) return;
+      const currentTime = seq.currentTime || 0;
+      const cues = song?.midiLyrics || [];
+      let active = -1;
+      for (let i = 0; i < cues.length; i++) { if (cues[i].time <= currentTime) active = i; else break; }
+      setKaraokePosition(active);
+      if (seq.isFinished || (seq.duration > 0 && currentTime >= seq.duration)) { setPlaying(false); setKaraokePosition(-1); }
+    }, 100);
+    return () => window.clearInterval(timerId);
+  }, [playing, song]);
   function makePuzzle() {
     const pool = eligible.map(w => w.i);
     const count = Math.min(hideCount, pool.length);
@@ -158,10 +236,10 @@ function App() {
     while (picks.length < count) { const n = pool[Math.floor(Math.random() * pool.length)]; if (!picks.includes(n)) picks.push(n); }
     setHidden(picks); setShowAnswer(false); setTimer(20);
   }
-  function nextSong() { Tone.Transport.stop(); Tone.Transport.cancel(); setSongIndex(i => (i + 1) % songs.length); setHidden([]); setShowAnswer(false); setTimer(20); setPlaying(false); }
+  function nextSong() { sequencerRef.current?.pause(); setPlaying(false); setSongIndex(i => (i + 1) % songs.length); setHidden([]); setShowAnswer(false); setTimer(20); setPlaying(false); }
   function award(points = 1) { setScores(s => s.map((v, i) => i === activeTeam ? v + points : v)); setActiveTeam(t => (t + 1) % 2); }
   function addSong(e) { e.preventDefault(); if (!draft.title.trim() || !draft.lyrics.trim()) return; const next = [...songs, { ...draft, id: Date.now() }]; persist(next); setSongIndex(next.length - 1); setDraft({ title: '', artist: '', lyrics: '', midiData: '', midiName: '', midiLyrics: [] }); setEditorOpen(false); setHidden([]); }
-  function removeSong(id) { Tone.Transport.stop(); Tone.Transport.cancel(); setPlaying(false); const next = songs.filter(s => s.id !== id); persist(next); setSongIndex(0); setHidden([]); }
+  function removeSong(id) { sequencerRef.current?.pause(); setPlaying(false); const next = songs.filter(s => s.id !== id); persist(next); setSongIndex(0); setHidden([]); }
   return <div className="app-shell">
     <header className="topbar"><div className="brand"><div className="brand-icon"><Music2 size={23}/></div><div><div className="brand-name">OPM <span>LYRICS</span> CHALLENGE</div><div className="brand-sub">SING IT. COMPLETE IT. OWN THE STAGE.</div></div></div><div className="top-pill"><span className="live-dot"/> PARTY MODE</div></header>
     <main>
@@ -173,14 +251,14 @@ function App() {
         <div className="game-panel">
           <div className="panel-top"><div className="round-label">NOW PLAYING <span>• ROUND {songIndex + 1}</span></div><div className="timer"><Clock3 size={16}/>{timer}s</div></div>
           <div className="song-info"><div className="album-art"><Music2 size={38}/><span>OPM</span></div><div><div className="song-title">{song?.title}</div><div className="song-artist">{song?.artist || 'Unknown artist'}</div><div className="song-chip">LYRICS ROUND</div></div></div>
-          <div className="midi-player"><div className="midi-details"><AudioLines size={17}/><span><b>MIDI MELODY</b><small>{song?.midiName || 'No MIDI file attached'}</small></span></div><div className="midi-actions"><label className="midi-upload"><Upload size={14}/> {song?.midiData ? 'Replace MIDI' : 'Upload .MID'}<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={e => { attachMidi(e.target.files?.[0]); e.target.value = ''; }}/></label><button className="midi-play" onClick={toggleMidi} disabled={!song?.midiData}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? 'Pause' : 'Play melody'}</button></div></div>{midiError && <div className="midi-error">{midiError}</div>}
+          <div className="midi-player"><div className="midi-details"><AudioLines size={17}/><span><b>MIDI MELODY</b><small>{song?.midiName || 'No MIDI file attached'}</small></span></div><div className="midi-actions"><label className="midi-upload"><Upload size={14}/> {song?.midiData ? 'Replace MIDI' : 'Upload .MID'}<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={e => { attachMidi(e.target.files?.[0]); e.target.value = ''; }}/></label><button className="midi-play" onClick={toggleMidi} disabled={!song?.midiData || soundFontBusy}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? 'Pause' : 'Play melody'}</button></div></div><div className="soundfont-panel"><div className="soundfont-info"><b>♫ SOUNDFONT ENGINE</b><small>{soundFontName} · {soundFontStatus}</small></div><label className="soundfont-upload"><Upload size={13}/> Choose .SF2<input type="file" accept=".sf2,application/octet-stream" onChange={e => { uploadSoundFont(e.target.files?.[0]); e.target.value = ''; }}/></label></div>{midiError && <div className="midi-error">{midiError}</div>}
           <div className="lyrics-box"><div className="lyrics-head"><span>COMPLETE THE LYRICS</span><span>{hidden.length} WORDS HIDDEN</span></div><div className="lyrics-text">{masked.split('\n').map((line, i) => <div key={i}>{line || <>&nbsp;</>}</div>)}</div><div className="lyrics-foot">Fill in the missing words before time runs out!</div></div>
           <div className="karaoke-screen"><div className="karaoke-top"><span><AudioLines size={14}/> MIDI KARAOKE</span><span>{song?.midiLyrics?.length ? `${song.midiLyrics.length} timed lyric cues` : 'NO EMBEDDED LYRICS'}</span></div>{song?.midiLyrics?.length ? <><div className="karaoke-current">{song.midiLyrics[Math.max(0, karaokePosition)]?.text || '♪ Ready to sing? ♪'}</div><div className="karaoke-next">{song.midiLyrics[karaokePosition + 1]?.text || 'Upload a MIDI with lyric events to sync the words.'}</div></> : <div className="karaoke-empty">This MIDI file has no embedded lyric events. Try a karaoke MIDI (.mid) that contains lyrics, or add lyrics manually to use the word-guessing round.</div>}</div>
           <div className="controls"><button className="btn btn-primary" onClick={makePuzzle}><Sparkles size={17}/> {hidden.length ? 'RESHUFFLE WORDS' : 'HIDE RANDOM WORDS'}</button><button className="btn btn-ghost" onClick={() => setShowAnswer(v => !v)}><Eye size={17}/>{showAnswer ? 'Hide Answers' : 'Reveal Answers'}</button></div>
           <div className="secondary-controls"><button onClick={() => setTimer(t => Math.max(0, t - 5))}>− 5 sec</button><button onClick={() => setTimer(20)}><RotateCcw size={14}/> Reset timer</button><button onClick={nextSong}><SkipForward size={15}/> Next song</button></div>
           <div className="scoring"><span>AWARD POINTS TO {teamMode ? teamNames[activeTeam] : 'PLAYER 1'}</span><div><button onClick={() => award(1)}>+1</button><button onClick={() => award(2)}>+2</button><button onClick={() => award(0)}>Next turn</button></div></div>
         </div>
-        <aside className="side-panel"><div className="side-title"><Trophy size={18}/> GAME SETTINGS</div><label>DIFFICULTY</label><div className="difficulty">{['Easy','Medium','Hard'].map(d => <button className={difficulty === d ? 'selected' : ''} onClick={() => setDifficulty(d)} key={d}>{d}</button>)}</div><div className="setting-line"><span>Team mode</span><button className={`toggle ${teamMode ? 'on' : ''}`} onClick={() => setTeamMode(v => !v)}><i/></button></div><div className="setting-line"><span>Active team</span><select value={activeTeam} onChange={e => setActiveTeam(Number(e.target.value))}><option value={0}>{teamNames[0]}</option><option value={1}>{teamNames[1]}</option></select></div><div className="side-divider"/><div className="side-title"><Music2 size={18}/> SONG LIBRARY <span className="count">{songs.length}</span></div><button className="add-song" onClick={() => setEditorOpen(v => !v)}><Plus size={16}/> Add OPM song</button><label className="bulk-midi-upload"><Upload size={15}/> Upload multiple MIDI files<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" multiple onChange={e => { importMultipleMidi(e.target.files); e.target.value = ''; }}/></label>{bulkStatus && <div className="bulk-status">{bulkStatus}</div>}{editorOpen && <form className="song-form" onSubmit={addSong}><input placeholder="Song title" value={draft.title} onChange={e => setDraft({...draft,title:e.target.value})} required/><input placeholder="Artist" value={draft.artist} onChange={e => setDraft({...draft,artist:e.target.value})}/><textarea placeholder="Paste lyrics you have permission to use..." value={draft.lyrics} onChange={e => setDraft({...draft,lyrics:e.target.value})} required/><label className="form-midi-upload"><Upload size={14}/> {draft.midiName || 'Optional: attach a .MID melody'}<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={e => readMidiFile(e.target.files?.[0], (midiData, midiName, midiLyrics) => setDraft(d => ({...d, midiData, midiName, midiLyrics, lyrics: midiLyrics.map(x => x.text).join(' ')})))} /></label><button className="btn btn-primary" type="submit">Save song</button></form>}<div className="song-list">{songs.map((s,i) => <div className={`song-item ${i === songIndex ? 'current' : ''}`} key={s.id}><button onClick={() => {Tone.Transport.stop();Tone.Transport.cancel();setPlaying(false);setSongIndex(i);setHidden([]);setShowAnswer(false)}}><span className="song-index">{String(i+1).padStart(2,'0')}</span><span><b>{s.title}</b><small>{s.artist} {s.midiData ? '• MIDI' : ''} {s.midiLyrics?.length ? '• timed lyrics' : ''}</small></span></button>{songs.length > 1 && <button className="delete-song" title="Remove song" onClick={() => removeSong(s.id)}><Trash2 size={14}/></button>}</div>)}</div><div className="copyright-note">MIDI files and your song library are saved in this browser's IndexedDB. Use files you have permission to use. Lyrics and recordings only when you have permission or the appropriate license. This library is local to this browser and does not sync across devices.</div></aside>
+        <aside className="side-panel"><div className="side-title"><Trophy size={18}/> GAME SETTINGS</div><label>DIFFICULTY</label><div className="difficulty">{['Easy','Medium','Hard'].map(d => <button className={difficulty === d ? 'selected' : ''} onClick={() => setDifficulty(d)} key={d}>{d}</button>)}</div><div className="setting-line"><span>Team mode</span><button className={`toggle ${teamMode ? 'on' : ''}`} onClick={() => setTeamMode(v => !v)}><i/></button></div><div className="setting-line"><span>Active team</span><select value={activeTeam} onChange={e => setActiveTeam(Number(e.target.value))}><option value={0}>{teamNames[0]}</option><option value={1}>{teamNames[1]}</option></select></div><div className="side-divider"/><div className="side-title"><Music2 size={18}/> SONG LIBRARY <span className="count">{songs.length}</span></div><button className="add-song" onClick={() => setEditorOpen(v => !v)}><Plus size={16}/> Add OPM song</button><label className="bulk-midi-upload"><Upload size={15}/> Upload multiple MIDI files<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" multiple onChange={e => { importMultipleMidi(e.target.files); e.target.value = ''; }}/></label>{bulkStatus && <div className="bulk-status">{bulkStatus}</div>}{editorOpen && <form className="song-form" onSubmit={addSong}><input placeholder="Song title" value={draft.title} onChange={e => setDraft({...draft,title:e.target.value})} required/><input placeholder="Artist" value={draft.artist} onChange={e => setDraft({...draft,artist:e.target.value})}/><textarea placeholder="Paste lyrics you have permission to use..." value={draft.lyrics} onChange={e => setDraft({...draft,lyrics:e.target.value})} required/><label className="form-midi-upload"><Upload size={14}/> {draft.midiName || 'Optional: attach a .MID melody'}<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={e => readMidiFile(e.target.files?.[0], (midiData, midiName, midiLyrics) => setDraft(d => ({...d, midiData, midiName, midiLyrics, lyrics: midiLyrics.map(x => x.text).join(' ')})))} /></label><button className="btn btn-primary" type="submit">Save song</button></form>}<div className="song-list">{songs.map((s,i) => <div className={`song-item ${i === songIndex ? 'current' : ''}`} key={s.id}><button onClick={() => {sequencerRef.current?.pause();setPlaying(false);setSongIndex(i);setHidden([]);setShowAnswer(false)}}><span className="song-index">{String(i+1).padStart(2,'0')}</span><span><b>{s.title}</b><small>{s.artist} {s.midiData ? '• MIDI' : ''} {s.midiLyrics?.length ? '• timed lyrics' : ''}</small></span></button>{songs.length > 1 && <button className="delete-song" title="Remove song" onClick={() => removeSong(s.id)}><Trash2 size={14}/></button>}</div>)}</div><div className="copyright-note">MIDI files and your song library are saved in this browser's IndexedDB. Use files you have permission to use. Lyrics and recordings only when you have permission or the appropriate license. This library is local to this browser and does not sync across devices.</div></aside>
       </section>
       <div className="howto"><div><b>01</b><span>Choose a song</span></div><div><b>02</b><span>Hide random words</span></div><div><b>03</b><span>Guess the missing lyrics</span></div><div><b>04</b><span>Score points & win!</span></div></div>
     </main><footer>MADE FOR OPM LOVERS <span>✦</span> SING LOUD, GUESS PROUD</footer>
